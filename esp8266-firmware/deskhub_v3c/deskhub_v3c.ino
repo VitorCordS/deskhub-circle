@@ -1525,8 +1525,12 @@ void handleOptions() { sendCorsHeaders(); server.send(204); }
 
 void handlePing() {
   sendCorsHeaders();
-  String json = String("{\"ok\":true,\"device\":\"deskhub-circle\",\"version\":\"1.1.0\",\"res\":\"240x240\",\"ip\":\"") +
-    WiFi.localIP().toString() + "\",\"ssid\":\"" + WiFi.SSID() + "\",\"screen\":\"" + screenNameStr(currentScreen) + "\"}";
+  String json = String("{\"ok\":true,\"device\":\"deskhub-circle\",\"version\":\"1.1.2\",\"res\":\"240x240\",\"ip\":\"") +
+    WiFi.localIP().toString() + "\",\"ssid\":\"" + WiFi.SSID() +
+    "\",\"rssi\":" + String(WiFi.RSSI()) +
+    ",\"uptime\":" + String(millis() / 1000) +
+    ",\"reconnects\":" + String(dhWifiReconnectCount) +
+    ",\"screen\":\"" + screenNameStr(currentScreen) + "\"}";
   server.send(200, "application/json", json);
 }
 
@@ -1881,9 +1885,22 @@ void loop() {
     return;
   }
 
-  if (dhWifiPortalActive) return;
+  if (dhWifiPortalActive) {
+    if (dhWifiShouldAutoRetryFromPortal(WIFI_FALLBACKS, 3)) {
+      bootFrameDrawn = false;
+      if (dhWifiConnectSavedOrFallback(WIFI_FALLBACKS, 3, bootUiProgressRound, MDNS_HOSTNAME, 1)) {
+        dhWifiStopPortal();
+        syncNtpClock();
+        fetchWeatherNow();
+        enterClockScreen();
+      } else {
+        renderWifiPortalScreenRound();
+      }
+    }
+    return;
+  }
 
-  if (WiFi.status() != WL_CONNECTED) {
+  if (dhWifiNeedsHardReconnect()) {
     if (connectWiFi()) enterClockScreen();
     return;
   }

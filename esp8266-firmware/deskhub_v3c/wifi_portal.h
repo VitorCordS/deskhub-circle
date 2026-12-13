@@ -7,16 +7,24 @@
 #include <EEPROM.h>
 #include <ArduinoJson.h>
 
-// ======================== DeskHub Commercial Wi-Fi Provisioning ========================
-// EEPROM Layout (512 bytes):
-//   0..63   : Reservado (ex: TouchCalData no DeskHub Pro Touch)
-//   64..425 : DeskHubWifiStore (ate 3 redes Wi-Fi salvas permanentemente!)
+// ======================== DeskHub Commercial Wi-Fi Engine v2.0 ========================
+// Estabilidade maxima no ESP8266 (NodeMCU V3):
+//   1. BSSID + Canal 2.4 GHz fixados no connect (imune a Band Steering 2.4/5 GHz!)
+//   2. Grace period silencioso de 22s antes de interromper a tela (zero flicker em micro-quedas!)
+//   3. 2 ciclos completos de tentativa antes de abrir o Captive Portal
+//   4. Auto-recuperacao automatica a cada 90s caso o roteador tenha reiniciado
+//   5. RF calibrado (802.11g, WIFI_NONE_SLEEP, 17.0 dBm -> sem brown-out no regulador 3.3V)
+//   6. EEPROM persistente (ate 3 redes salvas) + Painel Web Dark-Mode em /wifi (0 bytes RAM via PROGMEM)
 
 constexpr int      DH_EEPROM_TOTAL_SIZE = 512;
 constexpr int      DH_WIFI_EEPROM_ADDR  = 64;
 constexpr uint16_t DH_WIFI_MAGIC        = 0xD35C;
 constexpr uint8_t  DH_WIFI_MAX_SAVED    = 3;
 constexpr uint8_t  DH_WIFI_MAX_SCAN     = 10;
+
+constexpr unsigned long DH_WIFI_GRACE_MS        = 22000UL; // 22s de recuperacao silenciosa em 2o plano
+constexpr unsigned long DH_WIFI_SOFT_KICK_MS    = 3500UL;  // 1o WiFi.reconnect() suave apos 3.5s
+constexpr unsigned long DH_WIFI_PORTAL_RETRY_MS = 90000UL; // Tenta voltar pro Wi-Fi salvo a cada 90s no portal
 
 struct DhWifiFallback {
   const char* ssid;
@@ -42,14 +50,30 @@ DhScanNet   dhScanList[DH_WIFI_MAX_SCAN];
 uint8_t     dhScanCount = 0;
 
 DNSServer   dhDnsServer;
+WiFiEventHandler dhDiscHandler;
+WiFiEventHandler dhGotIpHandler;
+
 bool        dhWifiPortalActive    = false;
 bool        dhWifiPendingConnect  = false;
 bool        dhWifiPendingPortal   = false;
 unsigned long dhWifiActionAtMs    = 0;
+unsigned long dhWifiLostAtMs      = 0;
+bool        dhWifiSoftKickDone    = false;
+unsigned long dhWifiLastPortalTry = 0;
+unsigned long dhWifiLastWebHitMs  = 0;
+uint32_t    dhWifiReconnectCount  = 0;
+uint8_t     dhWifiLastDiscReason  = 0;
+
 String      dhWifiPendingSsid     = "";
 String      dhWifiPendingPass     = "";
 String      dhWifiApName          = "DeskHub-Setup";
 String      dhWifiLastError       = "";
+
+// Cache do ultimo BSSID/canal bom para reconexao instantanea sem scan
+String      dhLastGoodSsid        = "";
+int32_t     dhLastGoodChannel     = 0;
+uint8_t     dhLastGoodBssid[6]    = {0};
+bool        dhHasLastGoodBssid    = false;
 
 typedef void (*DhWifiUiCallback)(const String& line1, const String& line2, int pct);
 
@@ -79,6 +103,18 @@ void dhWifiInitEeprom() {
       dhWifiStore.pass[i][64] = '\0';
     }
   }
+
+  // Event handlers leves para diagnostico e controle de reconexao
+  dhDiscHandler = WiFi.onStationModeDisconnected([](const WiFiEventStationModeDisconnected& evt) {
+    dhWifiLastDiscReason = evt.reason;
+    Serial.printf("[WiFi] Desconectou (reason=%u) — auto-reconnect ativo...\n", evt.reason);
+  });
+  dhGotIpHandler = WiFi.onStationModeGotIP([](const WiFiEventStationModeGotIP& evt) {
+    dhWifiLostAtMs = 0;
+    dhWifiSoftKickDone = false;
+    dhWifiReconnectCount++;
+    Serial.printf("[WiFi] Conectado! IP=%s RSSI=%d dBm\n", evt.ip.toString().c_str(), WiFi.RSSI());
+  });
 }
 
 void dhWifiCommitStore() {
@@ -95,7 +131,6 @@ void dhWifiSaveNetwork(const String& ssid, const String& pass) {
   String cleanPass = pass;
   if (cleanPass.length() > 64) cleanPass = cleanPass.substring(0, 64);
 
-  // Move para slot 0 sem duplicar SSID existente
   DhWifiStore next;
   memset(&next, 0, sizeof(next));
   next.magic = DH_WIFI_MAGIC;
@@ -122,6 +157,16 @@ void dhWifiClearSaved() {
   dhWifiCommitStore();
 }
 
+bool dhWifiHasAnyConfigured(const DhWifiFallback* fallbacks, size_t fbCount) {
+  for (uint8_t i = 0; i < dhWifiStore.count; i++) {
+    if (dhWifiStore.ssid[i][0] != '\0') return true;
+  }
+  for (size_t i = 0; i < fbCount; i++) {
+    if (!dhIsPlaceholderSsid(fallbacks[i].ssid)) return true;
+  }
+  return false;
+}
+
 uint8_t dhWifiScanNearby() {
   int n = WiFi.scanNetworks(false, false);
   dhScanCount = 0;
@@ -137,7 +182,6 @@ uint8_t dhWifiScanNearby() {
     int8_t rssi = (int8_t)constrain(WiFi.RSSI(i), -100, -10);
     bool enc = (WiFi.encryptionType(i) != ENC_TYPE_NONE);
 
-    // Deduplica mantendo sinal mais forte
     bool dup = false;
     for (uint8_t j = 0; j < dhScanCount; j++) {
       if (s.equals(dhScanList[j].ssid)) {
@@ -158,7 +202,6 @@ uint8_t dhWifiScanNearby() {
       dhScanList[dhScanCount].enc = enc;
       dhScanCount++;
     } else {
-      // Substitui o mais fraco se este for mais forte
       uint8_t worst = 0;
       for (uint8_t j = 1; j < dhScanCount; j++) {
         if (dhScanList[j].rssi < dhScanList[worst].rssi) worst = j;
@@ -173,7 +216,6 @@ uint8_t dhWifiScanNearby() {
     yield();
   }
 
-  // Ordena por sinal (mais forte primeiro)
   for (uint8_t i = 0; i < dhScanCount; i++) {
     for (uint8_t j = i + 1; j < dhScanCount; j++) {
       if (dhScanList[j].rssi > dhScanList[i].rssi) {
@@ -188,24 +230,62 @@ uint8_t dhWifiScanNearby() {
   return dhScanCount;
 }
 
-bool dhWifiTryConnectSingle(const char* ssid, const char* pass, unsigned long timeoutMs, DhWifiUiCallback uiCb, int basePct = 30) {
-  if (dhIsPlaceholderSsid(ssid)) return false;
+bool dhWifiFindBestBssid(const char* targetSsid, int32_t& outChannel, uint8_t outBssid[6]) {
+  int n = WiFi.scanNetworks(false, false);
+  int bestIdx = -1;
+  int bestRssi = -999;
+  for (int i = 0; i < n; i++) {
+    if (WiFi.SSID(i) == targetSsid && WiFi.RSSI(i) > bestRssi) {
+      bestRssi = WiFi.RSSI(i);
+      bestIdx = i;
+    }
+    yield();
+  }
+  bool found = false;
+  if (bestIdx >= 0) {
+    outChannel = WiFi.channel(bestIdx);
+    memcpy(outBssid, WiFi.BSSID(bestIdx), 6);
+    found = true;
+  }
+  WiFi.scanDelete();
+  return found;
+}
 
+void dhWifiApplyRfSettings(const char* mdnsHost) {
   WiFi.persistent(false);
   WiFi.setPhyMode(WIFI_PHY_MODE_11G);
   WiFi.setSleepMode(WIFI_NONE_SLEEP);
-  WiFi.setOutputPower(17.5f);
+  WiFi.setOutputPower(17.0f); // Estavel sem picos no AMS1117 3.3V!
   WiFi.setAutoReconnect(true);
-
-  if (!dhWifiPortalActive) {
-    WiFi.mode(WIFI_STA);
-  } else {
-    WiFi.mode(WIFI_AP_STA);
+  if (mdnsHost && mdnsHost[0] != '\0') {
+    WiFi.hostname(mdnsHost);
   }
+}
+
+bool dhWifiTryConnectSingle(const char* ssid, const char* pass, unsigned long timeoutMs, DhWifiUiCallback uiCb, int basePct = 30, const char* mdnsHost = nullptr) {
+  if (dhIsPlaceholderSsid(ssid)) return false;
+
+  dhWifiApplyRfSettings(mdnsHost);
+  if (!dhWifiPortalActive) WiFi.mode(WIFI_STA);
+  else WiFi.mode(WIFI_AP_STA);
 
   WiFi.disconnect(false);
   delay(120);
-  WiFi.begin(ssid, pass ? pass : "");
+
+  // Trava no canal e BSSID 2.4 GHz mais forte -> derrota Band Steering 2.4/5 GHz!
+  int32_t ch = 0;
+  uint8_t bssid[6] = {0};
+  bool pinned = false;
+  if (dhHasLastGoodBssid && dhLastGoodSsid.equals(ssid) && dhLastGoodChannel > 0) {
+    ch = dhLastGoodChannel;
+    memcpy(bssid, dhLastGoodBssid, 6);
+    pinned = true;
+  } else if (dhWifiFindBestBssid(ssid, ch, bssid)) {
+    pinned = true;
+  }
+
+  if (pinned) WiFi.begin(ssid, pass ? pass : "", ch, bssid, true);
+  else        WiFi.begin(ssid, pass ? pass : "");
 
   String sLabel = String(ssid);
   if (uiCb) uiCb("Conectando Wi-Fi...", sLabel, basePct);
@@ -225,36 +305,97 @@ bool dhWifiTryConnectSingle(const char* ssid, const char* pass, unsigned long ti
 
   if (WiFi.status() == WL_CONNECTED) {
     dhWifiLastError = "";
+    dhWifiLostAtMs = 0;
+    dhWifiSoftKickDone = false;
+    dhLastGoodSsid = sLabel;
+    dhLastGoodChannel = WiFi.channel();
+    if (WiFi.BSSID()) {
+      memcpy(dhLastGoodBssid, WiFi.BSSID(), 6);
+      dhHasLastGoodBssid = true;
+    }
     return true;
+  }
+
+  // Se o BSSID em cache mudou de canal, limpa cache para proximo scan
+  if (dhHasLastGoodBssid && dhLastGoodSsid.equals(ssid)) {
+    dhHasLastGoodBssid = false;
   }
   dhWifiLastError = "Nao conectou em " + sLabel;
   return false;
 }
 
-bool dhWifiConnectSavedOrFallback(const DhWifiFallback* fallbacks, size_t fbCount, DhWifiUiCallback uiCb, const char* mdnsHost) {
-  // 1. Tenta primeiro as redes salvas na EEPROM (prioridade do usuario!)
-  for (uint8_t i = 0; i < dhWifiStore.count; i++) {
-    if (dhWifiStore.ssid[i][0] == '\0') continue;
-    if (dhWifiTryConnectSingle(dhWifiStore.ssid[i], dhWifiStore.pass[i], 10000, uiCb, 25)) {
-      if (mdnsHost && mdnsHost[0] != '\0') {
-        if (MDNS.begin(mdnsHost)) MDNS.addService("http", "tcp", 80);
-      }
-      return true;
-    }
-  }
+bool dhWifiConnectSavedOrFallback(const DhWifiFallback* fallbacks, size_t fbCount, DhWifiUiCallback uiCb, const char* mdnsHost, int maxCycles = 2) {
+  if (!dhWifiHasAnyConfigured(fallbacks, fbCount)) return false;
 
-  // 2. Fallback para secrets.h (se preenchido)
-  for (size_t i = 0; i < fbCount; i++) {
-    if (dhIsPlaceholderSsid(fallbacks[i].ssid)) continue;
-    if (dhWifiTryConnectSingle(fallbacks[i].ssid, fallbacks[i].password, 10000, uiCb, 45)) {
-      if (mdnsHost && mdnsHost[0] != '\0') {
-        if (MDNS.begin(mdnsHost)) MDNS.addService("http", "tcp", 80);
+  for (int cycle = 0; cycle < maxCycles; cycle++) {
+    // 1. Tenta primeiro as redes salvas na EEPROM
+    for (uint8_t i = 0; i < dhWifiStore.count; i++) {
+      if (dhWifiStore.ssid[i][0] == '\0') continue;
+      if (dhWifiTryConnectSingle(dhWifiStore.ssid[i], dhWifiStore.pass[i], 11000, uiCb, 25, mdnsHost)) {
+        if (mdnsHost && mdnsHost[0] != '\0') {
+          if (MDNS.begin(mdnsHost)) MDNS.addService("http", "tcp", 80);
+        }
+        return true;
       }
-      return true;
+    }
+
+    // 2. Fallback para secrets.h (se preenchido)
+    for (size_t i = 0; i < fbCount; i++) {
+      if (dhIsPlaceholderSsid(fallbacks[i].ssid)) continue;
+      if (dhWifiTryConnectSingle(fallbacks[i].ssid, fallbacks[i].password, 11000, uiCb, 45, mdnsHost)) {
+        if (mdnsHost && mdnsHost[0] != '\0') {
+          if (MDNS.begin(mdnsHost)) MDNS.addService("http", "tcp", 80);
+        }
+        return true;
+      }
+    }
+
+    if (cycle + 1 < maxCycles) {
+      if (uiCb) uiCb("Aguardando roteador...", "Nova tentativa...", 20);
+      delay(1200);
+      yield();
     }
   }
 
   return false;
+}
+
+// Retorna true SOMENTE se o Wi-Fi caiu de verdade por > 22 segundos (evita piscadas por micro-quedas!)
+bool dhWifiNeedsHardReconnect() {
+  if (WiFi.status() == WL_CONNECTED) {
+    dhWifiLostAtMs = 0;
+    dhWifiSoftKickDone = false;
+    return false;
+  }
+  unsigned long now = millis();
+  if (dhWifiLostAtMs == 0) {
+    dhWifiLostAtMs = now;
+    dhWifiSoftKickDone = false;
+    return false;
+  }
+  // Apos 3.5s, da 1 empurrao suave sem apagar a tela nem matar o DHCP!
+  if (!dhWifiSoftKickDone && (now - dhWifiLostAtMs >= DH_WIFI_SOFT_KICK_MS)) {
+    dhWifiSoftKickDone = true;
+    Serial.println("[WiFi] Micro-queda detectada -> reconexao silenciosa em 2o plano...");
+    WiFi.reconnect();
+  }
+  if (now - dhWifiLostAtMs >= DH_WIFI_GRACE_MS) {
+    dhWifiLostAtMs = 0;
+    dhWifiSoftKickDone = false;
+    return true;
+  }
+  return false;
+}
+
+bool dhWifiShouldAutoRetryFromPortal(const DhWifiFallback* fallbacks, size_t fbCount) {
+  if (!dhWifiPortalActive) return false;
+  if (!dhWifiHasAnyConfigured(fallbacks, fbCount)) return false;
+  unsigned long now = millis();
+  // Nao interrompe se alguem acabou de acessar /wifi no celular!
+  if (dhWifiLastWebHitMs > 0 && (now - dhWifiLastWebHitMs < 45000UL)) return false;
+  if (now - dhWifiLastPortalTry < DH_WIFI_PORTAL_RETRY_MS) return false;
+  dhWifiLastPortalTry = now;
+  return true;
 }
 
 void dhWifiStopPortal() {
@@ -276,6 +417,7 @@ void dhWifiStartPortal(const char* apName) {
   dhDnsServer.setErrorReplyCode(DNSReplyCode::NoError);
   dhDnsServer.start(53, "*", WiFi.softAPIP());
   dhWifiPortalActive = true;
+  dhWifiLastPortalTry = millis();
   dhWifiScanNearby();
 }
 
@@ -326,7 +468,7 @@ input:focus{border-color:#00d2ff}
   <div class="row"><input id="pass" type="password" placeholder="Digite a senha" maxlength="64"><button class="eye" type="button" onclick="toggleEye()">Ver</button></div>
   <button class="btn btn-p" id="saveBtn" onclick="saveWifi()">Salvar e Conectar</button>
   <div class="msg" id="msgBox"></div>
-  <div class="note">O ESP8266 suporta redes <b>2.4 GHz</b> (WPA2-PSK). As ultimas 3 redes ficam salvas automaticamente na memoria do DeskHub.</div>
+  <div class="note">O ESP8266 suporta redes <b>2.4 GHz</b> (WPA2-PSK). BSSID 2.4 GHz fixado automaticamente contra Band Steering.</div>
 </div>
 <div class="card" id="savedCard" style="display:none">
   <div class="title"><span>Redes Salvas na Memoria</span></div>
@@ -392,10 +534,12 @@ void dhWifiRegisterRoutes(ESP8266WebServer& srv) {
   };
 
   srv.on("/wifi", HTTP_GET, [&srv]() {
+    dhWifiLastWebHitMs = millis();
     srv.send_P(200, "text/html", DH_WIFI_HTML);
   });
 
   srv.on("/wifi/scan", HTTP_GET, [&srv, cors]() {
+    dhWifiLastWebHitMs = millis();
     cors();
     dhWifiScanNearby();
     JsonDocument doc;
@@ -423,6 +567,7 @@ void dhWifiRegisterRoutes(ESP8266WebServer& srv) {
   });
 
   srv.on("/wifi/save", HTTP_POST, [&srv, cors]() {
+    dhWifiLastWebHitMs = millis();
     cors();
     String ssid = "", pass = "";
     if (srv.hasArg("plain")) {
@@ -442,6 +587,7 @@ void dhWifiRegisterRoutes(ESP8266WebServer& srv) {
       return;
     }
     dhWifiSaveNetwork(ssid, pass);
+    dhHasLastGoodBssid = false;
     dhWifiPendingSsid = ssid;
     dhWifiPendingPass = pass;
     dhWifiPendingConnect = true;
@@ -452,13 +598,16 @@ void dhWifiRegisterRoutes(ESP8266WebServer& srv) {
   srv.on("/wifi/save", HTTP_OPTIONS, [&srv, cors]() { cors(); srv.send(204); });
 
   srv.on("/wifi/forget", HTTP_POST, [&srv, cors]() {
+    dhWifiLastWebHitMs = millis();
     cors();
     dhWifiClearSaved();
+    dhHasLastGoodBssid = false;
     srv.send(200, "application/json", "{\"ok\":true}");
   });
   srv.on("/wifi/forget", HTTP_OPTIONS, [&srv, cors]() { cors(); srv.send(204); });
 
   srv.on("/wifi/portal", HTTP_POST, [&srv, cors]() {
+    dhWifiLastWebHitMs = millis();
     cors();
     dhWifiPendingPortal = true;
     dhWifiActionAtMs = millis() + 350;
@@ -466,8 +615,8 @@ void dhWifiRegisterRoutes(ESP8266WebServer& srv) {
   });
   srv.on("/wifi/portal", HTTP_OPTIONS, [&srv, cors]() { cors(); srv.send(204); });
 
-  // Rotas de Captive Portal (Android / iOS / Windows abrem /wifi automaticamente!)
   auto redirectPortal = [&srv]() {
+    dhWifiLastWebHitMs = millis();
     if (dhWifiPortalActive) {
       srv.sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/wifi", true);
       srv.send(302, "text/plain", "");
@@ -481,6 +630,7 @@ void dhWifiRegisterRoutes(ESP8266WebServer& srv) {
   srv.on("/connecttest.txt", HTTP_GET, redirectPortal);
   srv.onNotFound([&srv]() {
     if (dhWifiPortalActive) {
+      dhWifiLastWebHitMs = millis();
       srv.sendHeader("Location", String("http://") + WiFi.softAPIP().toString() + "/wifi", true);
       srv.send(302, "text/plain", "");
     } else {
