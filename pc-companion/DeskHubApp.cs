@@ -1197,20 +1197,30 @@ namespace DeskHubApp
 
         public static Icon CreateAppIcon()
         {
-            using (var bmp = new Bitmap(32, 32))
+            try
             {
-                using (var g = Graphics.FromImage(bmp))
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias; g.Clear(Color.Transparent);
-                    using (var br = new SolidBrush(Color.FromArgb(0, 188, 255))) g.FillEllipse(br, 2, 2, 28, 28);
-                    using (var br = new SolidBrush(Color.FromArgb(16, 20, 30))) g.FillRectangle(br, 7, 8, 18, 12);
-                    g.FillRectangle(Brushes.LimeGreen, 9, 14, 4, 4);
-                    g.FillRectangle(Brushes.Gold, 14, 11, 4, 7);
-                    g.FillRectangle(Brushes.White, 19, 12, 4, 6);
-                    g.FillRectangle(Brushes.White, 12, 22, 8, 2);
-                }
-                return Icon.FromHandle(bmp.GetHicon());
+                Icon assoc = Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetExecutingAssembly().Location);
+                if (assoc != null) return assoc;
             }
+            catch { }
+            try
+            {
+                using (var s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("icon-128.png"))
+                if (s != null) using (var bmp = new Bitmap(s)) return Icon.FromHandle(bmp.GetHicon());
+            }
+            catch { }
+            return SystemIcons.Application;
+        }
+
+        public static Image LoadBrandLogoImage()
+        {
+            try
+            {
+                using (var s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("icon-128.png"))
+                    if (s != null) return Image.FromStream(s);
+            }
+            catch { }
+            return null;
         }
 
         private void BuildTray()
@@ -2125,20 +2135,11 @@ namespace DeskHubApp
             };
             Controls.Add(side);
 
-            // Logo vetorial GDI+ no topo da sidebar
-            var logoBox = new Panel { Left = 14, Top = 16, Width = 38, Height = 38, BackColor = SIDE };
-            logoBox.Paint += delegate(object s, PaintEventArgs e)
-            {
-                var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var br = new LinearGradientBrush(new Rectangle(2, 2, 34, 34), CYAN, Color.FromArgb(255, 46, 76), 45f))
-                using (var pen = new Pen(br, 2.8f))
-                    g.DrawEllipse(pen, 3, 3, 31, 31);
-                Point[] tri = new Point[] { new Point(15, 11), new Point(15, 26), new Point(27, 18) };
-                g.FillPolygon(Brushes.White, tri);
-            };
-            side.Controls.Add(logoBox);
-            side.Controls.Add(new Label { Text = "DeskHub", Left = 58, Top = 16, Width = 114, Height = 22, Font = new Font("Segoe UI", 13f, FontStyle.Bold), ForeColor = Color.White });
-            side.Controls.Add(new Label { Text = "STUDIO  v2.8", Left = 60, Top = 39, Width = 110, Height = 16, Font = new Font("Segoe UI", 7.8f, FontStyle.Bold), ForeColor = CYAN });
+            // Logo oficial HD no topo da sidebar
+            var logoPic = new PictureBox { Left = 14, Top = 14, Width = 40, Height = 40, BackColor = SIDE, SizeMode = PictureBoxSizeMode.Zoom, Image = DeskHubContext.LoadBrandLogoImage() };
+            side.Controls.Add(logoPic);
+            side.Controls.Add(new Label { Text = "DeskHub", Left = 60, Top = 16, Width = 112, Height = 22, Font = new Font("Segoe UI", 13f, FontStyle.Bold), ForeColor = Color.White });
+            side.Controls.Add(new Label { Text = "STUDIO  v2.8.1", Left = 62, Top = 39, Width = 110, Height = 16, Font = new Font("Segoe UI", 7.8f, FontStyle.Bold), ForeColor = CYAN });
 
             string[] navLabels = new string[] {
                 "  Dashboard", "  Display & Wi-Fi", "  Spotify API",

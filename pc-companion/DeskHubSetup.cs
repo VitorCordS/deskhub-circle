@@ -19,15 +19,15 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("DeskHub Studio Setup")]
 [assembly: AssemblyProduct("DeskHub Studio")]
 [assembly: AssemblyCompany("DeskHub Studio")]
-[assembly: AssemblyVersion("2.8.0.0")]
-[assembly: AssemblyFileVersion("2.8.0.0")]
+[assembly: AssemblyVersion("2.8.1.0")]
+[assembly: AssemblyFileVersion("2.8.1.0")]
 
 namespace DeskHubSetup
 {
     internal static class InstallerCore
     {
         public const string APP_NAME = "DeskHub Studio";
-        public const string APP_VERSION = "2.8.0";
+        public const string APP_VERSION = "2.8.1";
         public const string PUBLISHER = "DeskHub Studio";
         public const string UNINST_REG = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DeskHub";
         public const string RUN_REG = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -269,16 +269,20 @@ namespace DeskHubSetup
             hdr.Paint += delegate(object s, PaintEventArgs e)
             {
                 var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var br = new LinearGradientBrush(new Rectangle(0, 0, 540, 4), CYAN, Color.FromArgb(255, 46, 76), 0f))
+                using (var br = new LinearGradientBrush(new Rectangle(0, 0, 540, 4), CYAN, Color.FromArgb(145, 90, 255), 0f))
                     g.FillRectangle(br, 0, 0, 540, 4);
-                using (var brR = new LinearGradientBrush(new Rectangle(20, 20, 46, 46), CYAN, Color.FromArgb(255, 46, 76), 45f))
-                using (var penR = new Pen(brR, 3.2f))
-                    g.DrawEllipse(penR, 22, 22, 42, 42);
-                g.FillPolygon(Brushes.White, new Point[] { new Point(38, 33), new Point(38, 53), new Point(53, 43) });
                 using (var penB = new Pen(Color.FromArgb(30, 36, 52), 1f)) g.DrawLine(penB, 0, 85, 540, 85);
             };
-            hdr.Controls.Add(new Label { Text = "DeskHub Studio  v" + InstallerCore.APP_VERSION, Left = 80, Top = 20, Width = 360, Height = 28, Font = new Font("Segoe UI", 15f, FontStyle.Bold), ForeColor = Color.White });
-            hdr.Controls.Add(new Label { Text = "Central Oficial · Mini (1.8\") · Pro Touch (2.4\") · Circle (1.28\")", Left = 82, Top = 50, Width = 440, Height = 20, Font = new Font("Segoe UI", 8.8f), ForeColor = CYAN });
+            var pic = new PictureBox { Left = 18, Top = 17, Width = 52, Height = 52, BackColor = Color.FromArgb(10, 13, 19), SizeMode = PictureBoxSizeMode.Zoom };
+            try
+            {
+                using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("icon-128.png"))
+                    if (s != null) pic.Image = Image.FromStream(s);
+            }
+            catch { }
+            hdr.Controls.Add(pic);
+            hdr.Controls.Add(new Label { Text = "DeskHub Studio  v" + InstallerCore.APP_VERSION, Left = 82, Top = 20, Width = 360, Height = 28, Font = new Font("Segoe UI", 15f, FontStyle.Bold), ForeColor = Color.White });
+            hdr.Controls.Add(new Label { Text = "Central Oficial · Mini (1.8\") · Pro Touch (2.4\") · Circle (1.28\")", Left = 84, Top = 50, Width = 440, Height = 20, Font = new Font("Segoe UI", 8.8f), ForeColor = CYAN });
             Controls.Add(hdr);
         }
 
