@@ -1,0 +1,14 @@
+# Segredos locais (nunca enviar para o GitHub)
+esp8266-firmware/deskhub_v3c/secrets.h
+pc-companion/config.json
+
+# Builds / caches / temporarios
+.pio/
+build/
+*.bin
+*.elf
+*.zip
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

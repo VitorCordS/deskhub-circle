@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeskHub Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <img src="icons/icon.svg" alt="" class="brand-icon" />
+      <div>
+        <h1>DeskHub Bridge <span class="ver">v3.0</span></h1>
+        <p class="subtitle" id="sourceSubtitle">Mini · Pro Touch · Circle</p>
+      </div>
+    </div>
+    <label class="switch" title="Ativar ou pausar envio para o DeskHub">
+      <input type="checkbox" id="enabledToggle" checked />
+      <span class="slider"></span>
+    </label>
+  </header>
+
+  <section class="status-bar" id="statusBar" data-state="idle">
+    <span class="status-dot"></span>
+    <span id="statusText">Carregando status...</span>
+    <span class="hw-pill" id="hwBadge">AUTO</span>
+  </section>
+
+  <!-- Preview físico dinâmico: muda de formato entre Mini 160x128, Pro Touch 320x240 e Circle 240x240 -->
+  <section class="preview-wrap">
+    <div class="tft-bezel" id="tftBezel" data-hw="mini" title="Prévia ao vivo do display DeskHub">
+      <div class="tft-screen" id="tftScreen" data-mode="full" data-hw="mini">
+        <!-- Anel externo 360° (visível no DeskHub Circle) -->
+        <div class="circle-outer-ring" id="circleOuterRing"></div>
+
+        <!-- 1. FULL (Mini clássico / Pro Touch Widescreen / Circle card) -->
+        <div class="view view-full">
+          <div class="tft-top-progress"><div class="tft-top-progress-fill" id="progressFill"></div></div>
+          <div class="full-layout-body">
+            <div class="tft-middle">
+              <span class="tft-corner-time" id="timePos">0:00</span>
+              <div class="tft-cover-wrap">
+                <img class="cover-img" alt="Capa" hidden />
+                <div class="cover-placeholder"><span>YTM</span></div>
+              </div>
+              <span class="tft-corner-play" id="playState">▶</span>
+            </div>
+            <div class="tft-footer-text">
+              <div class="touch-service-pill" id="touchServicePill">YT MUSIC HD</div>
+              <div class="tft-title" id="trackTitle">Nada tocando</div>
+              <div class="tft-artist" id="trackArtist">Abra o YouTube Music ou Spotify</div>
+              <div class="touch-progress-row">
+                <div class="touch-bar"><div class="touch-bar-fill" id="touchProgressFill"></div></div>
+                <div class="touch-media-btns"><span>⏮</span><span class="play-btn" id="touchPlayIcon">▶</span><span>⏭</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. SPIN (Disco girando + anel circular de progresso) -->
+        <div class="view view-spin">
+          <div class="ring-wrap" id="progressRing">
+            <div class="spin-disc" id="spinDisc">
+              <img class="cover-img" alt="Capa girando" hidden />
+              <div class="cover-placeholder">YTM</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. VINYL GRÁFICO -->
+        <div class="view view-vinyl">
+          <div class="vinyl-ring-wrap" id="vinylProgressRing">
+            <div class="vinyl-graphic-disc" id="vinylDisc">
+              <div class="vinyl-sheen"></div>
+              <div class="vinyl-center-label">
+                <div class="vinyl-marker"></div>
+                <div class="vinyl-hole"></div>
+              </div>
+            </div>
+          </div>
+          <div class="tft-footer-text">
+            <div class="tft-title" id="vinylTitle">Nada tocando</div>
+            <div class="tft-artist" id="vinylArtist">Abra o YouTube Music</div>
+          </div>
+        </div>
+
+        <!-- 4. ART -->
+        <div class="view view-art">
+          <div class="art-cover-wrap">
+            <img class="cover-img" alt="Capa" hidden />
+            <div class="cover-placeholder">YTM</div>
+          </div>
+          <div class="tft-title" id="artTitle">Nada tocando</div>
+          <div class="art-progress"><div class="art-progress-fill" id="artProgressFill"></div></div>
+        </div>
+
+        <!-- 5. EQ -->
+        <div class="view view-eq">
+          <div class="eq-title" id="eqTitle">Nada tocando</div>
+          <div class="eq-artist" id="eqArtist">Abra o YouTube Music</div>
+          <div class="eq-bars" id="eqBars">
+            <span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span>
+          </div>
+          <div class="art-progress"><div class="art-progress-fill" id="eqProgressFill"></div></div>
+        </div>
+
+        <!-- 6. LYRICS -->
+        <div class="view view-lyrics">
+          <div class="tft-top-progress"><div class="tft-top-progress-fill" id="lyricsProgressFill"></div></div>
+          <div class="lyrics-header">
+            <span id="lyricsTrackName">DeskHub</span>
+            <span class="lyrics-time" id="lyricsTime">0:00</span>
+          </div>
+          <div class="lyrics-body">
+            <div class="lyrics-current" id="lyricsCurrent">Nada tocando</div>
+            <div class="lyrics-next" id="lyricsNext"></div>
+          </div>
+        </div>
+
+        <!-- 7. SYS (Monitor de PC) -->
+        <div class="view view-sys">
+          <div class="sys-head"><span>DESKHUB PC</span><span class="sys-temp">GPU °C</span></div>
+          <div class="sys-row"><span>CPU</span><div class="sys-bar"><div style="width:42%;background:#00d2ff"></div></div></div>
+          <div class="sys-row"><span>RAM</span><div class="sys-bar"><div style="width:65%;background:#f59e0b"></div></div></div>
+          <div class="sys-row"><span>GPU</span><div class="sys-bar"><div style="width:35%;background:#1ed760"></div></div></div>
+        </div>
+      </div>
+      <div class="tft-caption" id="coverMeta">Auto · 82×82 · 13.1 KB</div>
+    </div>
+  </section>
+
+  <!-- Configurações -->
+  <form class="config-form" id="configForm">
+    <div class="two-col">
+      <label class="field">
+        <span>Modelo do DeskHub</span>
+        <select id="hardwareProfileSelect">
+          <option value="auto" selected>Auto-detectar (/ping)</option>
+          <option value="mini">DeskHub Mini (1.8" 160×128)</option>
+          <option value="touch">DeskHub Pro Touch (2.4" 320×240)</option>
+          <option value="circle">DeskHub Circle v1.0 (1.28" Redondo)</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Qualidade da capa</span>
+        <select id="coverSizeSelect">
+          <option value="auto" selected>Auto (Ideal p/ tela)</option>
+          <option value="72">72×72 px (Rápido)</option>
+          <option value="82">82×82 px (Mini 1.8")</option>
+          <option value="100">100×100 px (HD Pro/Circle)</option>
+        </select>
+      </label>
+    </div>
+
+    <label class="field">
+      <span>Modo de visualização de música</span>
+      <select id="displayModeSelect">
+        <option value="full" selected>1. Layout completo (capa + música + cantor)</option>
+        <option value="spin">2. Spin giratório + anel de progresso</option>
+        <option value="vinyl">3. Vinil gráfico girando + faixa</option>
+        <option value="art">4. Capa em destaque + barra minimalista</option>
+        <option value="eq">5. Equalizador de áudio animado</option>
+        <option value="lyrics">6. Letra sincronizada (LRCLIB)</option>
+        <option value="sys">7. Monitor de PC (CPU / RAM / GPU)</option>
+      </select>
+    </label>
+
+    <label class="field">
+      <span>Endereço IP do DeskHub</span>
+      <input
+        type="text"
+        id="espUrlInput"
+        placeholder="http://192.168.15.12"
+        autocomplete="off"
+        spellcheck="false"
+      />
+    </label>
+
+    <div class="btn-row">
+      <button type="submit" class="btn primary">Salvar</button>
+      <button type="button" id="testBtn" class="btn secondary">Detectar / Testar</button>
+    </div>
+
+    <div class="btn-row">
+      <button type="button" id="resendBtn" class="btn ghost">Reenviar capa</button>
+      <button type="button" id="wifiBtn" class="btn ghost">Configurar Wi-Fi</button>
+    </div>
+
+    <div class="section-mini-label">Telas &amp; Foco</div>
+    <div class="view-bar" title="Trocar tela do DeskHub imediatamente">
+      <button type="button" class="view-btn" data-view="auto">Auto</button>
+      <button type="button" class="view-btn" data-view="next">Trocar</button>
+      <button type="button" class="view-btn" data-view="sys">PC</button>
+      <button type="button" class="view-btn" data-view="pomodoro">Pomo</button>
+      <button type="button" class="view-btn" data-view="clock">Relógio</button>
+    </div>
+
+    <!-- Barra exclusiva Pro Touch 2.4" + SD (exibida automaticamente quando detectado/selecionado) -->
+    <div class="touch-extra-bar" id="touchExtraBar" hidden>
+      <button type="button" class="view-btn touch-btn" data-view="gallery">Galeria SD</button>
+      <button type="button" class="view-btn touch-btn" data-view="menu">Menu Touch</button>
+      <button type="button" class="view-btn touch-btn" data-view="calibrate">Calibrar</button>
+    </div>
+
+    <div class="section-mini-label">Gato na Tela de Descanso</div>
+    <div class="cat-bar" title="Interagir com o gato na tela de descanso">
+      <button type="button" class="cat-btn" data-cat="pet">Carinho</button>
+      <button type="button" class="cat-btn" data-cat="call">Miau</button>
+      <button type="button" class="cat-btn" data-cat="play">Bolinha</button>
+      <button type="button" class="cat-btn" data-cat="butterfly">Borboleta</button>
+    </div>
+
+    <div class="feedback" id="feedbackText"></div>
+  </form>
+
+  <script src="popup.js"></script>
+</body>
+</html>

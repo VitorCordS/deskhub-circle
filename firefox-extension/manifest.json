@@ -1,0 +1,52 @@
+{
+  "manifest_version": 2,
+  "name": "DeskHub Bridge — Smart Display",
+  "version": "3.0.1",
+  "description": "Extensão oficial da linha DeskHub (Mini 1.8\", Pro Touch 2.4\" e Circle 1.28\"). Detecta automaticamente seu display na rede local e envia música, capa RGB565 HD e letras sincronizadas do YouTube Music e Spotify Web.",
+  "icons": {
+    "48": "icons/icon.svg",
+    "96": "icons/icon.svg"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "ytm-esp-display@local.dev",
+      "strict_min_version": "142.0",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
+    }
+  },
+  "permissions": [
+    "storage",
+    "tabs",
+    "https://music.youtube.com/*",
+    "https://open.spotify.com/*",
+    "https://*.googleusercontent.com/*",
+    "https://*.ggpht.com/*",
+    "https://i.ytimg.com/*",
+    "https://i.scdn.co/*",
+    "https://*.scdn.co/*",
+    "https://lrclib.net/*",
+    "http://*/*"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://music.youtube.com/*",
+        "https://open.spotify.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_action": {
+    "default_title": "DeskHub Bridge — Smart Display",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icons/icon.svg"
+    }
+  }
+}
